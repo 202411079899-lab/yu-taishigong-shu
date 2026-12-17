@@ -61,20 +61,50 @@ function localSearch(q,v){
  let grams=[...new Set([...t].slice(1).map((_,i)=>t.slice(i,i+2)))]
  return index.filter(a=>!v||a[0].startsWith(v+'.')).map(([k,s,title])=>[k,Number(s.includes(t))*100+Number(title.includes(t))*12+alt.filter(g=>s.includes(g)).length*4+grams.filter(g=>s.includes(g)).length*2]).filter(a=>a[1]).sort((a,b)=>b[1]-a[1]).slice(0,60).map(a=>a[0])
 }
+function schoolReply(q,ids,context=''){
+ const t=clean(q).replace(/[麼麽]/g,"么").replace(/馬/g,"马"),i=Number((ids.find(k=>k.startsWith('133.'))||'133.0').split('.')[1])
+ const answer=(n,s)=>({answer:'【课内注释】'+s,ids:['133.'+n]})
+ const word=t.replace(/^(请问一下|请问|请解释一下|解释一下|请解释|解释|文中的|这里的|文中|那)/,'').replace(/(是什么意思|什么意思|是啥意思|啥意思|的意思是什么|的意思|怎么解释|如何理解|怎么理解|怎么翻译|何意|是什么|指什么|指谁|是谁|怎么读|呢|吗|啊)+$/,'')
+ if(/^(牛马走|牛马走的走|牛马走中走|太史公牛马走司马迁|太史公牛马走司马迁再拜言)$/.test(word)||(/牛马走/.test(context)&&/^(走|这个走|走字|为什么这么说|为什么要这样自称)$/.test(word)))
+ return answer(0,'“牛马走”（niú mǎ zǒu）是司马迁在信中对自己的谦称，意思是像牛马一样供人驱使、替人奔走效劳的人。“走”在这里指奔走服役的人。开头“太史公牛马走司马迁再拜言”，可以读作“太史公、甘愿为您效劳的司马迁，拜了两拜，向您陈言”。他把自己放低，又称任安为“足下”，一谦一敬。')
+ const order=[i,...lessons.map((_,n)=>n).filter(n=>n!==i)]
+ for(const n of order){
+ const item=lessons[n][6].split('/').map(x=>x.split('|')).find(([w])=>w===word)
+ const gloss=item?.[1]||(full[n].includes(word)&&notes[word])
+ if(gloss&&(!t.includes('怎么读')||gloss.includes('读'))){
+ const line=full[n].split(/[。！？]/).find(s=>s.includes(word))
+ return answer(n,'“'+word+'”　'+gloss+(line?' 对照原文读一读：“'+line+'”。':''))
+ }}
+ if(/^(这段|这一段|本段|这段话|这段原文)(怎么翻译|是什么意思|讲了什么|的意思|什么意思|如何理解)$/.test(t))return answer(i,lessons[i][2]+' '+lessons[i][3])
+ if(/^(为什么|司马迁为什么|他为什么)(要|还要|坚持|宁愿)?(忍辱负重|忍辱偷生|活下去|隐忍|忍受宫刑|写完史记|完成史记)$/.test(t))return {answer:'【课内导读】他说“恨私心有所不尽”，这里的“恨”是遗憾。究竟什么还没做完？下文的“草创未就，会遭此祸，惜其不成”给出了答案。那部史书刚起草，他担心自己一死，多年的心血就无法传给后人。',ids:['133.6','133.8']}
+ return null
+}
 async function infer(q,ids,context=''){
- let parts=ids.flatMap(k=>(para(k).match(/[\s\S]{1,440}/g)||['']).map(t=>[k,ref(k)+' '+t])).slice(0,8);ids=parts.map(p=>p[0]);let docs=parts.map(p=>p[1])
- try{let local=false;let r=await fetch(local?'/ask':cloud,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({q,docs,context,ids})}),d=await r.json();return {...d,ids}}catch{return {error:'暂时无法连接云端问答。可继续查阅下方原典，稍后重试。',ids}}
+ const direct=schoolReply(q,ids,context)
+ if(direct)return direct
+ const parts=ids.flatMap(k=>(para(k).match(/[\s\S]{1,440}/g)||['']).map(t=>[k,ref(k)+' '+t])).slice(0,8)
+ const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),25000)
+ try{
+ const r=await fetch(cloud,{method:'POST',signal:controller.signal,headers:{'Content-Type':'text/plain;charset=UTF-8'},body:JSON.stringify({q,docs:parts.map(p=>p[1]),context,ids:parts.map(p=>p[0])})})
+ const d=await r.json()
+ if(d.answer)return {...d,ids:parts.map(p=>p[0])}
+ if(d.error)return {error:d.error,ids}
+ }catch{}finally{clearTimeout(timer)}
+ const hit=localSearch(q,133)[0]||ids.find(k=>k.startsWith('133.'))
+ let hint=''
+ if(hit){let n=+hit.split('.')[1];hint=' 供对照的课内导读（第'+(n+1)+'段）：“'+lessons[n][4]+'”。'+lessons[n][5]}
+ return {error:'云端 AI 未连通，尚未生成回答。可以重试，或直接问课文字词和“这段讲了什么”。'+hint,ids:[...new Set([hit,...ids].filter(Boolean))].slice(0,3)}
 }
 function annotate(s,i){if(i===0)return s;return esc(s).replace(new RegExp(Object.keys(notes).sort((a,b)=>b.length-a.length).join('|'),'g'),w=>'<button class="word" onclick="glossary('+i+',this)">'+w+'</button>')}
 function glossary(i,b){let out=$('note'+i);out.textContent=b.textContent+'　'+notes[b.textContent];out.classList.add('lit')}
 function letterPage(){ $('banner').innerHTML='';$('app').innerHTML='<div class="reading"><div class="tag">司马迁　致任安　／　七则节选</div><h2>报任安书</h2><p>任安，字少卿。报，即回信。点朱色词语看注释。下列节选沿用书信次序，段间有删节。</p>'+letter.map((s,i)=>'<article><blockquote>'+annotate(s,i+10)+'</blockquote><div class="note" id="note'+(i+10)+'">点击朱色词语查看注释</div>'+box(i+10)+'</article>').join('')+'<p><a href="'+B[131][2]+'" target="_blank">查看原文出处 ↗</a>　<button onclick="page(0)">返回课堂</button></p></div>';scrollTo(0,0)}
-function box(i){return '<details class="talk" '+(i===0?'open':'')+'><summary>就这一段问一问　＋</summary><div id="log'+i+'"></div><form onsubmit="event.preventDefault();sendLine('+i+')"><textarea id="q'+i+'" maxlength="600" placeholder="写下你的问题，也可以接着追问……">'+(ch[i]?.[7]||'')+'</textarea><button class="primary" id="send'+i+'">寄出问题　↗</button> <small>本段原文随问附上 · AI 回答请核对出处</small></form></details>'}
+function box(i){return '<details class="talk" '+(i===0?'open':'')+'><summary>就这一段问一问　＋</summary><div id="log'+i+'"></div><form onsubmit="event.preventDefault();sendLine('+i+')"><textarea id="q'+i+'" maxlength="600" placeholder="写下你的问题，也可以接着追问……">'+(ch[i]?.[7]||'')+'</textarea><button class="primary" id="send'+i+'">寄出问题　↗</button> <small>课内释义可直接查阅 · 其他问题交给云端 AI</small></form></details>'}
 async function sendLine(i){
  let q=$('q'+i),b=$('send'+i),log=$('log'+i),val=q.value.trim();if(!val||b.disabled)return
  let ids=i>=30?sections[i-30]:ch[i]?.[6]||['131.'+(i-10),'130.19','130.149'];let msg=document.createElement('article');msg.textContent='你问　'+val;log.append(msg);q.value='';b.disabled=true;b.textContent='研读中…'
- let r=await infer(val,ids,historyLog[i]);let p=document.createElement('p');p.textContent=r.answer||r.error;msg.append(p)
- if(r.answer)historyLog[i]=val+' '+r.answer;else q.value=val
- msg.insertAdjacentHTML('beforeend',(r.ids||ids).map((k,j)=>'<small>['+(j+1)+'] </small>'+source(k)).join(' '));b.disabled=false;b.textContent='继续追问　↗';q.placeholder='接着问……'
+ let r=await infer(val,ids,historyLog[i]);let p=document.createElement('p');p.setAttribute('aria-live','polite');p.textContent=r.answer||r.error;msg.append(p)
+ if(r.answer)historyLog[i]=val+' '+r.answer;else if(!q.value)q.value=val
+ msg.insertAdjacentHTML('beforeend',(r.ids||ids).map((k,j)=>'<small>['+(j+1)+'] </small>'+source(k)).join(' '));b.disabled=false;b.textContent=r.answer?'继续追问　↗':'重新提问　↗';q.placeholder='接着问……'
 }
 function story(){
  $('banner').innerHTML='<div class="hero"><svg viewBox="0 0 640 400" preserveAspectRatio="xMidYMid slice"><circle cx="418" cy="159" r="91" fill="#be5a3d"/><g id="hill"></g><path d="M362 335q46 7 93 -2l-14 10h-64z M414 329v-53l-24 51z" fill="#f6dab0"/></svg><div><small>西汉　／　一封写给任安的信</small><h1>与太史公书</h1><p class="motto">究天人之际，通古今之变，成一家之言。</p><p>这句话的下一句，是“草创未就，会遭此祸”。<br>一部还没写完的书，为什么值得一个人用余生去换？</p><button class="primary" onclick="jump(0)">从河洛读起　↓</button>　<button style="border-color:#d1c7a2" onclick="letterPage()">读信与注释</button></div></div>'
